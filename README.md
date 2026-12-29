@@ -9,3 +9,6 @@ Enable GitHub Pages from main / root, or serve this directory over HTTPS (localh
 
 ## Next
 Integrate and validate a freely licensed local dart-tip detection model, distinguish new darts from old ones, wait for board clearing, handle missed darts, and test on real devices. No paid services.
+
+## v0.3
+Experimental automatic red/green ring detection at 4 Hz, ellipse fitting, framing and brightness feedback, stable-position gating. No manual calibration clicks. Assumes an upright camera and a standard upright board; number orientation and exact perspective are not independently detected. Synthetic ring test passed and blank image rejected. Real board/iOS testing pending. Automatic dart-tip detection remains unimplemented.
