@@ -39,30 +39,24 @@ const video=$("video"),canvas=$("overlay"),ctx=canvas.getContext("2d");
 function status(t){$("cameraStatus").textContent=t;}
 
 // Setup quality is a geometric estimate, not a measured recognition success rate.
-function quality(){
- const el=$("cameraQuality");if(!stream||!video.videoWidth){el.hidden=true;return;}
- el.hidden=false;
- if(points.length!==4){el.dataset.level="wait";el.textContent="⚪ Kohdista koko taulu ohjausrenkaaseen ja kalibroi ( "+points.length+"/4 ).";return;}
- const w=video.videoWidth,h=video.videoHeight;
- const [a,b,c,d]=points.map(([x,y])=>[x*w,y*h]);
- const dist=(p,q)=>Math.hypot(p[0]-q[0],p[1]-q[1]);
- const v=dist(a,c),u=dist(b,d),major=Math.max(u,v),minor=Math.min(u,v),ratio=minor/major;
- const fraction=major/Math.min(w,h);
- const edge=Math.min(...points.flatMap(([x,y])=>[x,1-x,y,1-y]));
- const dot=Math.abs(((c[0]-a[0])*(d[0]-b[0])+(c[1]-a[1])*(d[1]-b[1]))/(u*v));
- const problems=[];
- if(!Number.isFinite(ratio)||ratio<.65||dot>.35)problems.push("Käännä kameraa suorempaan taulua kohti");
- else if(ratio<.82||dot>.18)problems.push("Kuvakulmaa kannattaa suoristaa");
- if(minor<320||fraction<.48)problems.push("Siirrä kameraa lähemmäs");
- if(edge<.035||fraction>.94)problems.push("Siirrä kameraa kauemmas tai keskitä taulu");
- const severe=!Number.isFinite(ratio)||ratio<.65||dot>.35||minor<240||edge<.015;
- el.dataset.level=severe?"bad":problems.length?"warn":"good";
- el.textContent=(severe?"🔴 Korjaa kameran sijaintia":problems.length?"🟡 Kuvakulma tai etäisyys vaatii säätöä":"🟢 Geometria kunnossa")+(problems.length?" — "+problems.join(". "):"")+". Taulun pienempi halkaisija "+Math.round(minor)+" px. Arvio, ei tunnistustakuu. Kalibroi uudelleen, jos kamera liikkuu.";
+const sample=document.createElement("canvas"),sc=sample.getContext("2d",{willReadFrequently:true});
+let timer=null,stable=0,last=null,ready=false;
+function feedback(level,t){const el=$("cameraQuality");el.hidden=false;el.dataset.level=level;el.textContent=t;}
+function scan(){
+ if(!stream||!video.videoWidth)return;
+ const w=video.videoWidth,h=video.videoHeight,k=Math.min(1,360/Math.max(w,h));sample.width=Math.round(w*k);sample.height=Math.round(h*k);
+ try{sc.drawImage(video,0,0,sample.width,sample.height);const b=BoardVision.detect(sc.getImageData(0,0,sample.width,sample.height).data,sample.width,sample.height);
+ canvas.width=w;canvas.height=h;ctx.clearRect(0,0,w,h);ctx.lineWidth=3;
+ if(!b){stable=0;last=null;ready=false;mapping=null;ctx.strokeStyle="#ffffffaa";ctx.setLineDash([12,10]);ctx.beginPath();ctx.arc(w/2,h/2,Math.min(w,h)*.36,0,Math.PI*2);ctx.stroke();feedback("bad","🔴 Etsitään taulua – näytä koko taulu ja varmista valaistus.");return;}
+ const moved=!last||Math.hypot(b.cx-last.cx,b.cy-last.cy)>3||Math.abs(b.a-last.a)>3||Math.abs(b.b-last.b)>3;stable=moved?0:stable+1;last=b;
+ const issues=[];if(b.ratio<.80)issues.push("suorista kuvakulmaa");if(b.b*2/k<320||b.fill<.48)issues.push("siirry lähemmäs");if(b.margin<.04||b.fill>.94)issues.push("siirry kauemmas tai keskitä");if(b.light<42||b.light>220)issues.push("säädä valaistusta");
+ ready=!issues.length&&stable>=3;mapping=ready?(x,y)=>b.map(x*sample.width,y*sample.height):null;
+ ctx.strokeStyle=ready?"#a6e4b7":issues.length?"#ffb16b":"#ffffffaa";ctx.setLineDash([]);ctx.beginPath();ctx.ellipse(b.cx/k,b.cy/k,b.a/k,b.b/k,b.theta,0,Math.PI*2);ctx.stroke();
+ feedback(issues.length?"warn":ready?"good":"wait",(issues.length?"🟡 "+issues.join(" · "):ready?"🟢 Taulu löydetty, sijoittelu kunnossa (geometria-arvio)":"⚪ Pidä kamera paikallaan")+". "+Math.round(b.b*2/k)+" px. Pidä numero 20 ylhäällä ja puhelin suorassa.");
+ }catch(e){ready=false;mapping=null;feedback("bad","Kuvaa ei voitu analysoida: "+e.message);}
 }
-
-function draw(){quality();if(!video.videoWidth)return;canvas.width=video.videoWidth;canvas.height=video.videoHeight;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.strokeStyle="#a6e4b7";ctx.fillStyle="#a6e4b7";ctx.lineWidth=3;if(points.length<4){ctx.save();ctx.setLineDash([12,10]);ctx.strokeStyle="#ffffffaa";ctx.beginPath();ctx.arc(canvas.width/2,canvas.height/2,Math.min(canvas.width,canvas.height)*.36,0,Math.PI*2);ctx.stroke();ctx.restore();}for(const [x,y] of points){ctx.beginPath();ctx.arc(x*canvas.width,y*canvas.height,7,0,2*Math.PI);ctx.stroke();}if(points.length===4){ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x*canvas.width,y*canvas.height):ctx.moveTo(x*canvas.width,y*canvas.height));ctx.closePath();ctx.stroke();}}
-$("camera").onclick=async()=>{if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;mapping=null;points=[];ctx.clearRect(0,0,canvas.width,canvas.height);$("camera").textContent="Käynnistä kamera";status("Kamera pysäytetty.");quality();return;}try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();$("camera").textContent="Pysäytä kamera";status("Kamera valmis. Kalibroi taulu.");draw();}catch(e){status("Kamera ei käynnistynyt: "+e.message);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;}};
-$("calibrate").onclick=()=>{if(!stream){status("Käynnistä kamera ensin.");return;}points=[];mapping=null;calibrating=true;draw();status("Napauta tuplarenkaan ulkoreunaa keskeltä numeroa 20 (ylhäällä).");};
-canvas.addEventListener("pointerdown",ev=>{if(!stream)return;const r=canvas.getBoundingClientRect(),x=(ev.clientX-r.left)/r.width,y=(ev.clientY-r.top)/r.height;if(calibrating){points.push([x,y]);draw();const prompts=["oikealta, numeron 6 keskeltä","alhaalta, numeron 3 keskeltä","vasemmalta, numeron 11 keskeltä"];if(points.length<4){status("Napauta tuplarenkaan ulkoreunaa "+prompts[points.length-1]+".");return;}try{mapping=E.transform(points);calibrating=false;quality();status("Kalibroitu. Napauta tikan kärjen osumakohtaa kuvassa kirjataaksesi pisteet.");}catch(e){calibrating=false;points=[];draw();status("Kalibrointi epäonnistui. Yritä uudelleen.");}return;}if(mapping&&state){const [u,v]=mapping(x,y);if(Number.isFinite(u)&&Number.isFinite(v))add(E.point(u,v));}});
+function stopCamera(){if(timer!==null)clearInterval(timer);timer=null;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;mapping=null;last=null;stable=0;ready=false;ctx.clearRect(0,0,canvas.width,canvas.height);$("cameraQuality").hidden=true;$("camera").textContent="Käynnistä kamera";status("Kamera pysäytetty.");}
+$("camera").onclick=async()=>{if(stream){stopCamera();return;}try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();$("camera").textContent="Pysäytä kamera";status("Automaattinen sijoittelun arviointi käynnissä. Ei vielä automaattista tikantunnistusta.");scan();timer=setInterval(scan,250);}catch(e){stopCamera();status("Kamera ei käynnistynyt: "+e.message);}};
+canvas.addEventListener("pointerdown",ev=>{if(!ready||!mapping||!state)return;const r=canvas.getBoundingClientRect(),[u,v]=mapping((ev.clientX-r.left)/r.width,(ev.clientY-r.top)/r.height);if(Number.isFinite(u)&&Number.isFinite(v))add(E.point(u,v));});
 try{state=JSON.parse(localStorage.getItem("dartvision-v1")||"null");}catch(e){}
-video.addEventListener("loadedmetadata",draw);render();if("serviceWorker"in navigator)navigator.serviceWorker.register("./sw.js").catch(()=>{});
+render();if("serviceWorker"in navigator)navigator.serviceWorker.register("./sw.js").catch(()=>{});
