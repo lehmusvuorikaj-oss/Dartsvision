@@ -41,6 +41,15 @@ function status(t){$("cameraStatus").textContent=t;}
 // Setup quality is a geometric estimate, not a measured recognition success rate.
 const sample=document.createElement("canvas"),sc=sample.getContext("2d",{willReadFrequently:true});
 let timer=null,stable=0,last=null,ready=false;
+// DeviceMotion reports gravity in natural device coordinates; rotate into the displayed rear-camera frame.
+let gravity=null,gravityTime=0,lastUp=null,motionState="unknown";
+function onMotion(e){const g=e.accelerationIncludingGravity;if(!g||!Number.isFinite(g.x)||!Number.isFinite(g.y))return;const x=g.x,y=g.y;if(Math.hypot(x,y)<3)return;gravity=gravity?{x:.65*gravity.x+.35*x,y:.65*gravity.y+.35*y}:{x,y};gravityTime=performance.now();}
+window.addEventListener("devicemotion",onMotion);
+async function requestMotion(){try{if(typeof DeviceMotionEvent==="undefined"){motionState="unavailable";return;}if(typeof DeviceMotionEvent.requestPermission==="function"){motionState=(await DeviceMotionEvent.requestPermission())==="granted"?"granted":"denied";}else motionState="granted";}catch(e){motionState="denied";}}
+function imageUp(){if(!gravity||performance.now()-gravityTime>1500||Math.hypot(gravity.x,gravity.y)<3)return null;const angle=Number(screen.orientation?.angle??window.orientation??0)*Math.PI/180;const x=gravity.x,y=-gravity.y;const c=Math.cos(angle),s=Math.sin(angle);const u=x*c+y*s,v=-x*s+y*c;const n=Math.hypot(u,v);return [u/n,v/n];}
+function boardUp(b,up){const center=b.map(b.cx,b.cy),p=b.map(b.cx+up[0]*10,b.cy+up[1]*10);const x=p[0]-center[0],y=p[1]-center[1],n=Math.hypot(x,y);return [x/n,y/n];}
+function orientPoint(p,up){return [-up[1]*p[0]+up[0]*p[1],-up[0]*p[0]-up[1]*p[1]];}
+
 function feedback(level,t){const el=$("cameraQuality");el.hidden=false;el.dataset.level=level;el.textContent=t;}
 function scan(){
  if(!stream||!video.videoWidth)return;
@@ -49,14 +58,15 @@ function scan(){
  canvas.width=w;canvas.height=h;ctx.clearRect(0,0,w,h);ctx.lineWidth=3;
  if(!b){stable=0;last=null;ready=false;mapping=null;ctx.strokeStyle="#ffffffaa";ctx.setLineDash([12,10]);ctx.beginPath();ctx.arc(w/2,h/2,Math.min(w,h)*.36,0,Math.PI*2);ctx.stroke();feedback("bad","🔴 Etsitään taulua – näytä koko taulu ja varmista valaistus.");return;}
  const moved=!last||Math.hypot(b.cx-last.cx,b.cy-last.cy)>3||Math.abs(b.a-last.a)>3||Math.abs(b.b-last.b)>3;stable=moved?0:stable+1;last=b;
- const issues=[];if(b.ratio<.80)issues.push("suorista kuvakulmaa");if(b.b*2/k<320||b.fill<.48)issues.push("siirry lähemmäs");if(b.margin<.04||b.fill>.94)issues.push("siirry kauemmas tai keskitä");if(b.light<42||b.light>220)issues.push("säädä valaistusta");
- ready=!issues.length&&stable>=3;mapping=ready?(x,y)=>b.map(x*sample.width,y*sample.height):null;
+ const up=imageUp(), direction=up?boardUp(b,up):null;const tiltChanged=direction&&lastUp&&direction[0]*lastUp[0]+direction[1]*lastUp[1]<.999; if(tiltChanged)stable=0;lastUp=direction; const issues=[];if(!direction)issues.push(motionState==="denied"?"salli liikeanturit selaimen asetuksista":"odotetaan puhelimen suuntaa");if(b.ratio<.80)issues.push("suorista kuvakulmaa");if(b.b*2/k<320||b.fill<.48)issues.push("siirry lähemmäs");if(b.margin<.04||b.fill>.94)issues.push("siirry kauemmas tai keskitä");if(b.light<42||b.light>220)issues.push("säädä valaistusta");
+ ready=!issues.length&&stable>=3;mapping=ready?(x,y)=>orientPoint(b.map(x*sample.width,y*sample.height),direction):null;
  ctx.strokeStyle=ready?"#a6e4b7":issues.length?"#ffb16b":"#ffffffaa";ctx.setLineDash([]);ctx.beginPath();ctx.ellipse(b.cx/k,b.cy/k,b.a/k,b.b/k,b.theta,0,Math.PI*2);ctx.stroke();
- feedback(issues.length?"warn":ready?"good":"wait",(issues.length?"🟡 "+issues.join(" · "):ready?"🟢 Taulu löydetty, sijoittelu kunnossa (geometria-arvio)":"⚪ Pidä kamera paikallaan")+". "+Math.round(b.b*2/k)+" px. Pidä numero 20 ylhäällä ja puhelin suorassa.");
+ if(up){const cx=b.cx/k,cy=b.cy/k,l=b.b*.88/k;ctx.strokeStyle="#a6e4b7";ctx.fillStyle="#a6e4b7";ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+up[0]*l,cy+up[1]*l);ctx.stroke();ctx.font="bold "+Math.max(20,w*.035)+"px system-ui";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("20",cx+up[0]*l,cy+up[1]*l);}
+ feedback(issues.length?"warn":ready?"good":"wait",(issues.length?"🟡 "+issues.join(" · "):ready?"🟢 Taulu löydetty, sijoittelu kunnossa (geometria-arvio)":"⚪ Pidä kamera paikallaan")+". "+Math.round(b.b*2/k)+" px. Yläsuunta arvioidaan liikeanturista. Taulun 20:n on oltava fyysisesti ylhäällä.");
  }catch(e){ready=false;mapping=null;feedback("bad","Kuvaa ei voitu analysoida: "+e.message);}
 }
-function stopCamera(){if(timer!==null)clearInterval(timer);timer=null;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;mapping=null;last=null;stable=0;ready=false;ctx.clearRect(0,0,canvas.width,canvas.height);$("cameraQuality").hidden=true;$("camera").textContent="Käynnistä kamera";status("Kamera pysäytetty.");}
-$("camera").onclick=async()=>{if(stream){stopCamera();return;}try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();$("camera").textContent="Pysäytä kamera";status("Automaattinen sijoittelun arviointi käynnissä. Ei vielä automaattista tikantunnistusta.");scan();timer=setInterval(scan,250);}catch(e){stopCamera();status("Kamera ei käynnistynyt: "+e.message);}};
+function stopCamera(){if(timer!==null)clearInterval(timer);timer=null;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;mapping=null;last=null;stable=0;lastUp=null;ready=false;ctx.clearRect(0,0,canvas.width,canvas.height);$("cameraQuality").hidden=true;$("camera").textContent="Käynnistä kamera";status("Kamera pysäytetty.");}
+$("camera").onclick=async()=>{if(stream){stopCamera();return;}try{await requestMotion();stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();$("camera").textContent="Pysäytä kamera";status("Automaattinen sijoittelun arviointi käynnissä. Ei vielä automaattista tikantunnistusta.");scan();timer=setInterval(scan,250);}catch(e){stopCamera();status("Kamera ei käynnistynyt: "+e.message);}};
 canvas.addEventListener("pointerdown",ev=>{if(!ready||!mapping||!state)return;const r=canvas.getBoundingClientRect(),[u,v]=mapping((ev.clientX-r.left)/r.width,(ev.clientY-r.top)/r.height);if(Number.isFinite(u)&&Number.isFinite(v))add(E.point(u,v));});
 try{state=JSON.parse(localStorage.getItem("dartvision-v1")||"null");}catch(e){}
 render();if("serviceWorker"in navigator)navigator.serviceWorker.register("./sw.js").catch(()=>{});
