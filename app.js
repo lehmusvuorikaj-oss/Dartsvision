@@ -1,16 +1,25 @@
 "use strict";
 const $=id=>document.getElementById(id), E=Engine;
 let state=null, edit=null, multiplier=1, sound=true, stream=null, calibrating=false, points=[], mapping=null;
+const X=DartExtras;
+function readLocal(key,fallback){try{return JSON.parse(localStorage.getItem(key))??fallback;}catch(e){return fallback;}}
+let profiles=readLocal("dartvision-profiles",[]), archive=readLocal("dartvision-archive",[]);
+function saveLocal(key,value){try{localStorage.setItem(key,JSON.stringify(value));}catch(e){}}
+function rememberGame(){if(!state||!state.turns.length)return;state.id=state.id||Date.now()+"-"+Math.random().toString(36).slice(2);const snapshot=JSON.parse(JSON.stringify(state));snapshot.savedAt=new Date().toISOString();const i=archive.findIndex(g=>g.id===state.id);if(i<0)archive.push(snapshot);else archive[i]=snapshot;saveLocal("dartvision-archive",archive);}
+function renderProfiles(){const el=$("profiles");el.replaceChildren();for(const name of profiles){const b=element("button",name);b.type="button";b.onclick=()=>{const names=$("names").value.split(",").map(x=>x.trim()).filter(Boolean);if(!names.includes(name))$("names").value=[...names,name].join(", ");};el.append(b);} }
+function renderArchive(){const list=$("archive");list.replaceChildren();const groups=new Map();for(const g of archive){if(g.mode==="world")continue;for(const p of X.stats(g,E)){const a=groups.get(p.name)||{darts:0,points:0,best:0,wins:0,maxes:0,games:0};a.darts+=p.darts;a.points+=p.points;a.best=Math.max(a.best,p.best);a.wins+=Number(p.won);a.maxes+=p.maxes;a.games++;groups.set(p.name,a);}}for(const [name,a] of groups){const box=element("div","","player");box.append(element("strong",name),element("p",a.games+" peliä · "+a.wins+" voittoa · 3DA "+(a.darts?a.points*3/a.darts:0).toFixed(1)+" · paras "+a.best+" · 180 × "+a.maxes));list.append(box);}for(const g of archive.slice().reverse().slice(0,30)){const e=E.evaluate(g.mode,g.names,g.doubleOut,g.turns);list.append(element("p",new Date(g.savedAt).toLocaleDateString("fi-FI")+" · "+g.mode+" · "+g.names.join(" / ")+" · "+(e.winner===null?"kesken":g.names[e.winner]+" voitti")));}if(!archive.length)list.append(element("p","Ei tallennettuja pelejä."));}
 function store(){try{localStorage.setItem("dartvision-v1",JSON.stringify(state));}catch(e){}}
 function speak(t){if(sound&&window.speechSynthesis){try{const u=new SpeechSynthesisUtterance(t);u.lang="fi-FI";speechSynthesis.speak(u);}catch(e){}}}
 function element(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;}
 function label(h){return !h?"–":h.n===0?"MISS":h.n===50?"BULL":h.n===25?"25":(h.m===2?"D":h.m===3?"T":"")+h.n;}
 function outcome(){return E.evaluate(state.mode,state.names,state.doubleOut,state.turns);}
 function preview(){return E.evaluate(state.mode,state.names,state.doubleOut,[...state.turns,{hits:state.hits}]);}
-function choose(turn,index){edit={turn,index};const h=turn===null?state.hits[index]:state.turns[turn].hits[index];multiplier=h?.m||1;render();}
+function choose(turn,index){edit={turn,index};const h=turn===null?state.hits[index]:state.turns[turn].hits[index];multiplier=h?.m||1;render();$("entry").scrollIntoView({block:"nearest",behavior:"smooth"});}
 function slots(hits,turn){const box=element("div","","slots");for(let i=0;i<3;i++){const b=element("button",label(hits[i]));b.disabled=turn!==null&&!hits[i]||turn===null&&i>hits.length;b.onclick=()=>choose(turn,i);if(edit&&edit.turn===turn&&edit.index===i)b.classList.add("selected");box.append(b);}return box;}
-function render(){const game=!!state;$("setup").hidden=game;$("game").hidden=!game;$("entry").hidden=!game;if(!game){$("history").replaceChildren();return;}
+function render(){const game=!!state;$("setup").hidden=game;$("game").hidden=!game;$("entry").hidden=!game;if(!game){$("history").replaceChildren();renderProfiles();renderArchive();$("liveStats").replaceChildren();return;}
  const e=outcome(), p=preview(), current=e.next, over=e.winner!==null;
+ const route=!over&&state.mode!=="world"?X.checkout(p.scores[current],3-state.hits.length,state.doubleOut):null;$("checkout").textContent=route?"Checkout: "+route.map(X.label).join(" → "):"";
+ $("liveStats").replaceChildren(...X.stats(state,E).map(a=>{const box=element("div","","player");box.append(element("strong",a.name),element("p",state.mode==="world"?a.darts+" tikkaa · "+a.points+" kohdetta":"3DA "+a.avg.toFixed(1)+" · First 9 "+a.first9.toFixed(1)+" · paras "+a.best+" · 180 × "+a.maxes+" · "+a.darts+" tikkaa"));return box;}));
  $("players").replaceChildren(...state.names.map((name,i)=>{const a=element("div","", "player"+(!over&&i===current?" active":""));a.append(element("div",name),element("div",state.mode==="world"?(p.scores[i]>20?"VALMIS":"#"+p.scores[i]):String(p.scores[i]),"score"));return a;}));
  $("status").textContent=over?state.names[e.winner]+" voitti!":state.names[current]+" · heittovuoro "+(Math.floor(state.turns.length/state.names.length)+1);
  $("slots").replaceChildren(...slots(state.hits,null).children);
@@ -21,13 +30,13 @@ function render(){const game=!!state;$("setup").hidden=game;$("game").hidden=!ga
  $("entryTitle").textContent=edit?"Korjaa tikka "+(edit.index+1):"Kirjaa osuma";$("cancel").hidden=!edit;
  $("entry").hidden=over&&!edit;$("finish").disabled=over;$("undo").disabled=!state.turns.length&&!state.hits.length;
  document.querySelectorAll("[data-m]").forEach(b=>b.classList.toggle("selected",Number(b.dataset.m)===multiplier));
- store();
+ if(over||archive.some(g=>g.id===state.id))rememberGame();renderArchive();store();
 }
 function finish(){if(!state||outcome().winner!==null)return;while(state.hits.length<3&&!E.shouldEnd(state.mode,state.names,state.doubleOut,state.turns,state.hits))state.hits.push({n:0,m:1});state.turns.push({hits:state.hits});state.hits=[];if(stream&&auto){clearRequired=true;detector.wait();}const e=outcome(),r=e.results.at(-1);speak(r.bust?"Bust":r.won?state.names[r.p]+" voitti":r.total+(state.mode==="world"?" osumaa":" pistettä")+". "+state.names[e.next]);}
 function add(h,fromCamera=false){if(!state)return;const wasEdit=!!edit;if(!wasEdit&&stream&&auto&&clearRequired)return;if(edit){const t=edit.turn; if(t===null){state.hits[edit.index]=h;}else{state.turns[t].hits[edit.index]=h;}edit=null;const e=outcome();if(e.winner!==null){state.turns=state.turns.slice(0,e.results.length);state.hits=[];} }else{if(outcome().winner!==null)return;state.hits.push(h);}
  if(outcome().winner===null&&E.shouldEnd(state.mode,state.names,state.doubleOut,state.turns,state.hits))finish();multiplier=1;if(stream&&auto&&!wasEdit&&!clearRequired&&!fromCamera)detector.sync();render();}
-$("start").onclick=()=>{const names=$("names").value.split(",").map(x=>x.trim()).filter(Boolean);if(!names.length)return;state={names,mode:$("mode").value,doubleOut:$("double").checked,turns:[],hits:[]};edit=null;detector.reset();clearRequired=false;cameraReference=null;lastHit=null;render();};
-$("reset").onclick=()=>{if(state&&!confirm("Aloitetaanko uusi peli? Nykyinen peli poistuu."))return;state=null;edit=null;detector.reset();clearRequired=false;cameraReference=null;lastHit=null;store();render();};
+$("start").onclick=()=>{const names=$("names").value.split(",").map(x=>x.trim()).filter(Boolean);if(!names.length)return;profiles=[...new Set([...profiles,...names])];saveLocal("dartvision-profiles",profiles);state={id:Date.now()+"-"+Math.random().toString(36).slice(2),names,mode:$("mode").value,doubleOut:$("double").checked,turns:[],hits:[]};edit=null;detector.reset();clearRequired=false;cameraReference=null;lastHit=null;render();};
+$("reset").onclick=()=>{if(state&&!confirm("Aloitetaanko uusi peli? Nykyinen peli tallennetaan historiaan."))return;rememberGame();state=null;edit=null;detector.reset();clearRequired=false;cameraReference=null;lastHit=null;store();render();};
 $("undo").onclick=()=>{if(!state)return;edit=null;if(!state.hits.length&&state.turns.length)state.hits=state.turns.pop().hits;state.hits.pop();render();};
 $("finish").onclick=()=>{edit=null;finish();render();};
 $("cancel").onclick=()=>{edit=null;render();};
@@ -88,4 +97,6 @@ function stopCamera(){detector.reset();cameraReference=null;clearRequired=false;
 $("camera").onclick=async()=>{if(stream){stopCamera();return;}try{await requestMotion();stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();$("camera").textContent="Pysäytä kamera";status("Automaattinen tunnistus käynnissä. Aloita tyhjällä taululla.");scan();timer=setInterval(scan,180);}catch(e){stopCamera();status("Kamera ei käynnistynyt: "+e.message);}};
 canvas.addEventListener("pointerdown",ev=>{if(!ready||!mapping||!state||clearRequired&&!edit||auto&&!edit)return;const r=canvas.getBoundingClientRect(),[u,v]=mapping((ev.clientX-r.left)/r.width,(ev.clientY-r.top)/r.height);if(Number.isFinite(u)&&Number.isFinite(v))add(E.point(u,v));});
 try{state=JSON.parse(localStorage.getItem("dartvision-v1")||"null");}catch(e){}
+$("saveGame").onclick=()=>{rememberGame();renderArchive();$("saveGame").textContent="Tallennettu";};
+$("tvMode").onclick=()=>{document.body.classList.toggle("tv");$("tvMode").textContent=document.body.classList.contains("tv")?"Sulje TV-tila":"TV-tila";};
 render();if("serviceWorker"in navigator)navigator.serviceWorker.register("./sw.js").catch(()=>{});
